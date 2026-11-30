@@ -604,17 +604,17 @@
         tr(h("span", { class: "muted" }), "textContent", "fmt.syncHint")));
       if (still) advRows.push(h("label", { class: "chk" }, stillChk, h("span", null, tr(h("span"), "textContent", "fmt.stillLabel"),
         tr(h("div", { class: "muted" }), "textContent", "fmt.stillHint"))));
-      const audioEst = h("div", { class: "muted", style: "margin-top:4px" });
-      const updateAudioEst = () => {
+      // Estéreo: a la vista (no en Avanzado). Al marcarlo, un aviso corto con el peso del audio.
+      const stereoNote = h("div", { class: "note", style: "display:none" });
+      const updateStereoNote = () => {
         const p = getParams();
-        if (!p || !WAAS.audioPlan) { audioEst.textContent = ""; return; }
-        const m = WAAS.audioPlan(p.audio.dur, 1), st = WAAS.audioPlan(p.audio.dur, 2);
-        audioEst.textContent = st.fits ? T("fmt.audioEstimate", { mono: fmtB(m.bytes), stereo: fmtB(st.bytes) }) : T("fmt.audioEstimateNoFit", { mono: fmtB(m.bytes) });
-        audioEst.className = !st.fits && stereoChk.checked ? "note" : "muted";
+        if (!stereoChk.checked || !p || !WAAS.audioPlan) { stereoNote.style.display = "none"; return; }
+        const st = WAAS.audioPlan(p.audio.dur, 2);
+        stereoNote.textContent = st.fits ? T("fmt.stereoWarn", { stereo: fmtB(st.bytes) }) : T("fmt.stereoNoFit");
+        stereoNote.style.display = "";
       };
-      onLang(updateAudioEst);
-      advRows.push(h("label", { class: "chk" }, stereoChk, h("span", null, tr(h("span"), "textContent", "fmt.stereoLabel"),
-        tr(h("div", { class: "muted" }), "textContent", "fmt.stereoHint"), audioEst)));
+      onLang(updateStereoNote);
+      const stereoRow = h("label", { class: "chk" }, stereoChk, h("span", null, tr(h("span"), "textContent", "fmt.stereoLabel"), stereoNote));
       const advanced = advRows.length ? h("details", null, tr(h("summary"), "textContent", "fmt.advanced"), ...advRows) : null;
 
       // Clave del análisis: solo lo que cambia los cuadros del sticker. El audio se sube aparte (no
@@ -697,7 +697,7 @@
         api.onUpdate();
       });
 
-      const body = [...extras, h("div", { class: "row" }, tr(h("span"), "textContent", "fmt.frame"), h("span", { class: "seg" }, segAjustar, segRecortar))];
+      const body = [...extras, h("div", { class: "row" }, tr(h("span"), "textContent", "fmt.frame"), h("span", { class: "seg" }, segAjustar, segRecortar)), stereoRow];
       if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, fpsNote, legend);
       if (advanced) body.push(advanced);
 
@@ -707,7 +707,7 @@
         setProgress: (frac) => { calcBar.style.display = frac > 0 ? "" : "none"; calcBarIn.style.width = Math.round(frac * 100) + "%"; },
         refresh() {
           const has = !!getParams();
-          updateAudioEst();
+          updateStereoNote();
           const stale = !!f.an && !fresh();
           staleLbl.style.display = stale ? "" : "none";
           gridHost.style.opacity = stale ? ".35" : "";

@@ -13,6 +13,7 @@
   const CAPTURE_MEM_BYTES = 320e6;     // memoria máxima para los cuadros capturados (10 s a 30 fps caben a 512 px)
   const SIDES = [512, 448, 384, 320, 256, 224, 192, 160, 128, 96, 64];
   const FPS_LIST = [30, 25, 20, 15, 12, 10, 8, 6, 5];
+  const MAX_REC_FPS = 25; // tope de la combinación recomendada
   const Q_MIN = 0.15;
   // Calidad WebP por lado: con menos píxeles conviene comprimir menos.
   const Q_BY_SIDE = { 512: 0.75, 448: 0.7, 384: 0.65, 320: 0.6, 256: 0.55, 224: 0.55, 192: 0.5, 160: 0.5, 128: 0.45, 96: 0.45, 64: 0.4 };
@@ -887,8 +888,10 @@
       const estado = est <= SAFE_BYTES ? "ok" : estMin <= SAFE_BYTES ? "baja" : "no";
       cells.push({ side, fps, est: Math.round(est), estMin: Math.round(estMin), estado, score: score(side, fps) });
     }
-    const pick = (st) => cells.filter((c) => c.estado === st).sort((x, y) => y.score - x.score)[0];
-    const auto = pick("ok") || pick("baja") || null;
+    // La recomendada (★) no pasa de 25 fps: a 30 fps algunos celulares cortan el sticker o lo desfasan
+    // del audio. 30 fps sigue disponible en la tabla, y solo se recomienda si nada más cabe.
+    const pick = (st, maxFps = Infinity) => cells.filter((c) => c.estado === st && c.fps <= maxFps).sort((x, y) => y.score - x.score)[0];
+    const auto = pick("ok", MAX_REC_FPS) || pick("baja", MAX_REC_FPS) || pick("ok") || pick("baja") || null;
     const an = { ...base, frames, captureFps, captureSide, sampleBytes, distinct, cells, auto, ms: Math.round(performance.now() - t0) };
     log("info", "analizar:resultado", {
       ms: an.ms, captureFps, captureSide, distintos: distinct, muestra: M,
