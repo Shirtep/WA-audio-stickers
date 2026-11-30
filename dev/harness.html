@@ -44,7 +44,7 @@
     }
     const t0 = performance.now();
     try {
-      const res = await WAAS.convert({ visual, audio, fit: opts.fit || "repetir", still: !!opts.still, syncMs: opts.syncMs || 0, mode: opts.mode || "ajustar", fps: opts.fps || "auto", side: opts.side || "auto" });
+      const res = await WAAS.convert({ visual, audio, fit: opts.fit || "repetir", still: !!opts.still, stereo: !!opts.stereo, syncMs: opts.syncMs || 0, mode: opts.mode || "ajustar", fps: opts.fps || "auto", side: opts.side || "auto" });
       const cap = WAAS.entries.filter(e => e.event === "video:cuadros").slice(-1).map(e => e.data.metodo + "/" + e.data.fpsCaptura + "fps/" + e.data.ladoCaptura + "px/" + e.data.ms + "ms")[0];
       return { ok: true, meta, cap, info: res.info, ms: Math.round(performance.now() - t0), webp: await toB64(res.webp), ogg: await toB64(res.ogg) };
     } catch (e) {

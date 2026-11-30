@@ -597,11 +597,14 @@
       const syncNum = h("input", { type: "number", min: 0, max: 1000, step: 10, value: store.get("waas-compensacion-ms", 0) });
       syncNum.addEventListener("change", () => { store.set("waas-compensacion-ms", +syncNum.value || 0); api.onUpdate(); });
       const stillChk = h("input", { type: "checkbox", onchange: () => api.onUpdate() });
+      const stereoChk = h("input", { type: "checkbox", onchange: () => api.onUpdate() });
       const advRows = [];
       if (sync) advRows.push(h("div", { class: "row" }, tr(h("span"), "textContent", "fmt.syncLabel"), syncNum,
         tr(h("span", { class: "muted" }), "textContent", "fmt.syncHint")));
       if (still) advRows.push(h("label", { class: "chk" }, stillChk, h("span", null, tr(h("span"), "textContent", "fmt.stillLabel"),
         tr(h("div", { class: "muted" }), "textContent", "fmt.stillHint"))));
+      advRows.push(h("label", { class: "chk" }, stereoChk, h("span", null, tr(h("span"), "textContent", "fmt.stereoLabel"),
+        tr(h("div", { class: "muted" }), "textContent", "fmt.stereoHint"))));
       const advanced = advRows.length ? h("details", null, tr(h("summary"), "textContent", "fmt.advanced"), ...advRows) : null;
 
       // Clave del análisis: solo lo que cambia los cuadros del sticker. El audio se sube aparte (no
@@ -706,7 +709,7 @@
         get ready() { return grid ? fresh() && !!f.sel : !!getParams(); },
         reset,
         fullKey,
-        options: () => ({ syncMs: sync ? +syncNum.value || 0 : 0, still: still && stillChk.checked }),
+        options: () => ({ syncMs: sync ? +syncNum.value || 0 : 0, still: still && stillChk.checked, stereo: stereoChk.checked }),
         // Devuelve el análisis y la combinación para crear. Sin tabla se analiza en el momento.
         async prepare(signal, onProgress) {
           const p = getParams();
@@ -755,7 +758,7 @@
           dur: durTxt, side: i.lado, fps: i.fps ? " · " + i.fps + " fps" : "",
           still: i.isAnimated ? "" : T("create.infoStill"), q: Math.round(i.calidad * 100),
           webp: fmtB(i.webpBytes), est: i.estimado ? T("create.infoEst", { est: fmtB(i.estimado) }) : "",
-          ogg: fmtB(i.oggBytes), kbps: i.audioKbps,
+          ogg: fmtB(i.oggBytes), kbps: i.audioKbps, ch: i.canalesAudio === 2 ? T("create.infoStereo") : "",
         });
       };
       let statusKey = null;

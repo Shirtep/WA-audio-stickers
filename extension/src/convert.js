@@ -602,35 +602,43 @@
     return { duration: d.duration, channels: d.numberOfChannels, peaks, peakMax: max };
   }
 
-  async function extractAudio(file, start, dur, fadeMs = 0) {
+  // Devuelve un Float32Array por canal: 1 (mono, lo habitual) o 2 si se pide estéreo y el original lo es.
+  async function extractAudio(file, start, dur, fadeMs = 0, stereo = false) {
     const decoded = await decodeAudioFile(file);
     if (decoded.duration < start + 0.05) throw new Error(T("conv.audioShort", { dur: decoded.duration.toFixed(2), start: start.toFixed(2) }));
     const len = Math.max(1, Math.round(dur * SAMPLE_RATE));
-    const octx = new OfflineAudioContext(1, len, SAMPLE_RATE);
+    const channels = stereo && decoded.numberOfChannels >= 2 ? 2 : 1;
+    const octx = new OfflineAudioContext(channels, len, SAMPLE_RATE);
     const src = octx.createBufferSource();
     src.buffer = decoded;
-    src.connect(octx.destination); // mezcla a mono
+    src.connect(octx.destination); // 1 canal: mezcla a mono; 2: estéreo (5.1 y similares se reducen a estéreo)
     src.start(0, start, dur);
     const rendered = await octx.startRendering();
-    const pcm = rendered.getChannelData(0);
+    const chans = Array.from({ length: channels }, (_, c) => rendered.getChannelData(c));
     // Fundido muy corto en los bordes: un corte a mitad de una onda suena como un "clic".
     if (fadeMs > 0) {
-      const f = Math.min(Math.floor(pcm.length / 2), Math.round((fadeMs / 1000) * SAMPLE_RATE));
-      for (let i = 0; i < f; i++) { const g = i / f; pcm[i] *= g; pcm[pcm.length - 1 - i] *= g; }
+      for (const pcm of chans) {
+        const f = Math.min(Math.floor(pcm.length / 2), Math.round((fadeMs / 1000) * SAMPLE_RATE));
+        for (let i = 0; i < f; i++) { const g = i / f; pcm[i] *= g; pcm[pcm.length - 1 - i] *= g; }
+      }
     }
     let peak = 0, sumsq = 0;
-    for (let i = 0; i < pcm.length; i++) { const a = Math.abs(pcm[i]); if (a > peak) peak = a; sumsq += pcm[i] * pcm[i]; }
-    const rms = Math.sqrt(sumsq / pcm.length);
-    log("info", "audio:pcm", { canalesOriginales: decoded.numberOfChannels, rateOriginal: decoded.sampleRate, duracionAudio: decoded.duration, muestras: pcm.length, pico: +peak.toFixed(4), rms: +rms.toFixed(4) });
+    for (const pcm of chans) for (let i = 0; i < pcm.length; i++) { const a = Math.abs(pcm[i]); if (a > peak) peak = a; sumsq += pcm[i] * pcm[i]; }
+    const rms = Math.sqrt(sumsq / (len * channels));
+    log("info", "audio:pcm", { canalesOriginales: decoded.numberOfChannels, canales: channels, rateOriginal: decoded.sampleRate, duracionAudio: decoded.duration, muestras: len, pico: +peak.toFixed(4), rms: +rms.toFixed(4) });
     if (peak < 0.0005) log("warn", "audio:silencio", "El tramo elegido parece no tener sonido");
-    return pcm;
+    return chans;
   }
 
-  async function encodeOpus(pcm, bitrate = 32000) {
+  async function encodeOpus(chans, bitrate = 32000) {
     if (typeof AudioEncoder === "undefined") throw new Error(T("conv.noAudioEncoder"));
-    const base = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: 1, bitrate };
+    const nch = chans.length;
+    const base = { codec: "opus", sampleRate: SAMPLE_RATE, numberOfChannels: nch, bitrate };
+    // Mono: el modo de voz, como los stickers de WhatsApp. Estéreo: el modo de música, que conserva más detalle.
+    const opus = nch === 2 ? { frameDuration: 20000, complexity: 10, application: "audio", signal: "music" }
+      : { frameDuration: 20000, complexity: 10, application: "voip", signal: "voice" };
     const candidates = [
-      { ...base, bitrateMode: "variable", opus: { frameDuration: 20000, complexity: 10, application: "voip", signal: "voice" } },
+      { ...base, bitrateMode: "variable", opus },
       { ...base, bitrateMode: "variable", opus: { frameDuration: 20000 } },
       base,
     ];
@@ -656,10 +664,12 @@
     });
     enc.configure(config);
     const BLOCK = 960 * 50;
-    for (let i = 0; i < pcm.length; i += BLOCK) {
-      const n = Math.min(BLOCK, pcm.length - i);
-      const data = new Float32Array(pcm.subarray(i, i + n));
-      const ad = new AudioData({ format: "f32-planar", sampleRate: SAMPLE_RATE, numberOfFrames: n, numberOfChannels: 1, timestamp: Math.round((i / SAMPLE_RATE) * 1e6), data });
+    const total = chans[0].length;
+    for (let i = 0; i < total; i += BLOCK) {
+      const n = Math.min(BLOCK, total - i);
+      const data = new Float32Array(n * nch); // planar: todo el canal 0, luego todo el canal 1
+      chans.forEach((pcm, c) => data.set(pcm.subarray(i, i + n), c * n));
+      const ad = new AudioData({ format: "f32-planar", sampleRate: SAMPLE_RATE, numberOfFrames: n, numberOfChannels: nch, timestamp: Math.round((i / SAMPLE_RATE) * 1e6), data });
       enc.encode(ad);
       ad.close();
     }
@@ -713,11 +723,11 @@
     dv.setUint32(22, oggCrc(page), true);
     return page;
   }
-  function buildOggOpus(packets, preSkip, totalSamples) {
+  function buildOggOpus(packets, preSkip, totalSamples, channels = 1) {
     const serial = (Math.random() * 0xffffffff) >>> 0;
     const head = new Uint8Array(19);
     head.set(te.encode("OpusHead"), 0);
-    head[8] = 1; head[9] = 1;
+    head[8] = 1; head[9] = channels; // versión 1; canales (familia de mapeo 0: 1 o 2)
     new DataView(head.buffer).setUint16(10, preSkip, true);
     new DataView(head.buffer).setUint32(12, SAMPLE_RATE, true);
     const vendor = te.encode("WAAudioStickers");
@@ -749,7 +759,7 @@
     try {
       const ctx = new OfflineAudioContext(1, SAMPLE_RATE, SAMPLE_RATE);
       const buf = await ctx.decodeAudioData(bytes.slice().buffer);
-      return { ok: true, duracion: +buf.duration.toFixed(3) };
+      return { ok: true, duracion: +buf.duration.toFixed(3), canales: buf.numberOfChannels };
     } catch (e) {
       return { ok: false, error: String(e && e.message ? e.message : e) };
     }
@@ -896,7 +906,7 @@
   }
 
   // Paso 2: codifica el audio y el sticker con la combinación elegida.
-  async function create(an, { side, fps, syncMs = 0, still = false, audio = null, onProgress, signal, packName = "", publisher = "" }) {
+  async function create(an, { side, fps, syncMs = 0, still = false, stereo = false, audio = null, onProgress, signal, packName = "", publisher = "" }) {
     if (!an || !an.frames) throw new Error(T("conv.calcFirst"));
     syncMs = Math.max(0, Math.min(1000, Math.round(+syncMs || 0)));
     still = !!still && an.visual.kind === "image";
@@ -909,18 +919,21 @@
       if (Math.abs(A.dur - an.audio.dur) > 0.002) throw new Error(T("conv.audioChanged"));
     }
     const cell = an.cells.find((c) => c.side === side && c.fps === fps);
-    log("info", "crear:parametros", { side, fps, compensacionMs: syncMs, estatico: still, estimado: cell && cell.est, estado: cell && cell.estado });
+    log("info", "crear:parametros", { side, fps, compensacionMs: syncMs, estatico: still, estereo: !!stereo, estimado: cell && cell.est, estado: cell && cell.estado });
 
-    // Audio: la tasa de bits baja en clips largos para no pasar de 1 MB (límite de WhatsApp).
-    const bitrate = Math.max(12000, Math.min(32000, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / A.dur)));
-    if ((bitrate / 8) * A.dur > 0.97 * MAX_AUDIO_BYTES) throw new Error(T("conv.audioTooLong", { sec: Math.round(A.dur), min: Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / 12000 / 60) }));
     prog(T("conv.extractingAudio"), 0);
     // Un audio aparte se corta donde el usuario quiera: se suaviza el corte para evitar clics.
-    const pcm = await extractAudio(A.file, A.start, A.dur, A.file !== an.visual.file ? 8 : 0);
+    const pcm = await extractAudio(A.file, A.start, A.dur, A.file !== an.visual.file ? 8 : 0, stereo);
+    const nch = pcm.length;
+    // Audio: la tasa de bits baja en clips largos para no pasar de 1 MB (límite de WhatsApp).
+    // En estéreo se usa el doble (unos 32 kbps por canal).
+    const [minBr, maxBr] = nch === 2 ? [24000, 64000] : [12000, 32000];
+    const bitrate = Math.max(minBr, Math.min(maxBr, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / A.dur)));
+    if ((bitrate / 8) * A.dur > 0.97 * MAX_AUDIO_BYTES) throw new Error(T("conv.audioTooLong", { sec: Math.round(A.dur), min: Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / minBr / 60) }));
     checkAbort(signal);
     prog(T("conv.encodingAudio"), 0.05);
     const { packets, preSkip, config } = await encodeOpus(pcm, bitrate);
-    const ogg = buildOggOpus(packets, preSkip, pcm.length);
+    const ogg = buildOggOpus(packets, preSkip, pcm[0].length, nch);
     if (ogg.length > MAX_AUDIO_BYTES) throw new Error(T("conv.audioTooBig", { kb: Math.round(ogg.length / 1000) }));
     const soundSha = await sha256b64(ogg);
     const oggCheck = await verifyOgg(ogg);
@@ -934,7 +947,7 @@
       duracion: dur, duracionAudio: A.dur, segundosAudio: Math.max(1, Math.round(A.dur)),
       fps: an.visual.kind === "image" ? null : w.fps, calidad: w.q, lado: w.side, cuadros: w.frames, isAnimated: !still,
       compensacionMs: syncMs, webpBytes: w.bytes.length, estimado: cell && cell.est,
-      oggBytes: ogg.length, audioKbps: Math.round(bitrate / 1000), soundSha256: soundSha, paquete: exifMeta["sticker-pack-name"] || "", autor: exifMeta["sticker-pack-publisher"] || "",
+      oggBytes: ogg.length, audioKbps: Math.round(bitrate / 1000), canalesAudio: nch, soundSha256: soundSha, paquete: exifMeta["sticker-pack-name"] || "", autor: exifMeta["sticker-pack-publisher"] || "",
       msTotal: Math.round(performance.now() - t0),
     };
     log("info", "crear:resultado", info);
@@ -943,7 +956,7 @@
   }
 
   // Atajo (pruebas): analizar + elegir (automático o fijo) + crear.
-  async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
+  async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, stereo = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
     const an = await analyze({ file, start, duration, mode, visual, audio, fit, onProgress, signal });
     try {
       let c = an.auto;
@@ -952,7 +965,7 @@
         c = ok.sort((x, y) => y.score - x.score)[0];
       }
       if (!c) throw new Error(T("conv.noComboFits"));
-      const r = await create(an, { side: c.side, fps: c.fps, syncMs, still, onProgress, signal });
+      const r = await create(an, { side: c.side, fps: c.fps, syncMs, still, stereo, onProgress, signal });
       r.analysis = { auto: an.auto, cells: an.cells, ms: an.ms, captureFps: an.captureFps, captureSide: an.captureSide };
       return r;
     } finally {
