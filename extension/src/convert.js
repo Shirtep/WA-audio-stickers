@@ -905,6 +905,15 @@
     an.frames = null;
   }
 
+  // Tasa de bits y peso máximo del audio para una duración: baja en clips largos para no pasar de
+  // 1 MB (límite de WhatsApp para el audio). En estéreo se usa el doble (unos 32 kbps por canal).
+  function audioPlan(dur, channels = 1) {
+    const [minBr, maxBr] = channels === 2 ? [24000, 64000] : [12000, 32000];
+    const bitrate = Math.max(minBr, Math.min(maxBr, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / dur)));
+    const bytes = Math.round((bitrate / 8) * dur);
+    return { bitrate, bytes, fits: bytes <= 0.97 * MAX_AUDIO_BYTES, maxMinutes: Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / minBr / 60) };
+  }
+
   // Paso 2: codifica el audio y el sticker con la combinación elegida.
   async function create(an, { side, fps, syncMs = 0, still = false, stereo = false, audio = null, onProgress, signal, packName = "", publisher = "" }) {
     if (!an || !an.frames) throw new Error(T("conv.calcFirst"));
@@ -925,11 +934,9 @@
     // Un audio aparte se corta donde el usuario quiera: se suaviza el corte para evitar clics.
     const pcm = await extractAudio(A.file, A.start, A.dur, A.file !== an.visual.file ? 8 : 0, stereo);
     const nch = pcm.length;
-    // Audio: la tasa de bits baja en clips largos para no pasar de 1 MB (límite de WhatsApp).
-    // En estéreo se usa el doble (unos 32 kbps por canal).
-    const [minBr, maxBr] = nch === 2 ? [24000, 64000] : [12000, 32000];
-    const bitrate = Math.max(minBr, Math.min(maxBr, Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / A.dur)));
-    if ((bitrate / 8) * A.dur > 0.97 * MAX_AUDIO_BYTES) throw new Error(T("conv.audioTooLong", { sec: Math.round(A.dur), min: Math.floor((0.9 * MAX_AUDIO_BYTES * 8) / minBr / 60) }));
+    const ap = audioPlan(A.dur, nch);
+    const bitrate = ap.bitrate;
+    if (!ap.fits) throw new Error(T("conv.audioTooLong", { sec: Math.round(A.dur), min: ap.maxMinutes }));
     checkAbort(signal);
     prog(T("conv.encodingAudio"), 0.05);
     const { packets, preSkip, config } = await encodeOpus(pcm, bitrate);
@@ -998,6 +1005,7 @@
   WAAS.analyze = analyze;
   WAAS.retagWebp = retagWebp;
   WAAS.create = create;
+  WAAS.audioPlan = audioPlan;
   WAAS.release = release;
   WAAS.limits = { SIDE, MAX_STICKER_BYTES, MAX_AUDIO_BYTES, SIDES, FPS_LIST };
   WAAS._internals = { buildOggOpus, buildAnimatedWebp, buildStillWebp, fitTimeline, exifWhatsApp, readChunks, plan, sha256b64, score };

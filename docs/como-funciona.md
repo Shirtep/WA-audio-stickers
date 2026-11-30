@@ -42,7 +42,8 @@ Message {
 | Formatos aceptados | `audio/ogg; codecs=opus`, `audio/mp4`, `audio/m4a`, `audio/x-m4a` |
 | Peso máximo | 1.000.000 bytes (WhatsApp Web no reproduce clips más grandes) |
 | Tipo de subida | `audio` (claves "WhatsApp Audio Keys") |
-| Formato habitual | Opus mono, 48 kHz, ~32 kbps |
+| Formato habitual | Opus mono, 48 kHz, ~32 kbps (así son todos los stickers con sonido de WhatsApp que analizamos) |
+| Estéreo | WhatsApp no lo valida ni lo exige. Un sticker con Opus estéreo se reprodujo en estéreo en WhatsApp Web y en Android (prueba del 30-11-2026 con `dev/estereo/fase_invertida.mp4`). En iPhone no está probado. |
 
 ## 4. El sticker
 
@@ -80,7 +81,7 @@ Si la creación no está activa, WhatsApp Web descarta el audio al enviar. La ex
    - Guarda una huella de 32×32 de cada cuadro para detectar repetidos.
    - Codifica una muestra de cuadros en cada resolución y estima el peso de cada combinación de resolución y fps. Las estimaciones suelen acertar con un ±5 %.
 3. **Creación** (`create`):
-   - El audio se decodifica con WebAudio, se pasa a mono a 48 kHz, se codifica a Opus con WebCodecs y se empaqueta en Ogg.
+   - El audio se decodifica con WebAudio, se pasa a 48 kHz, se codifica a Opus con WebCodecs y se empaqueta en Ogg. Por defecto se mezcla a mono (modo voz, hasta 32 kbps). Con la opción *Mantener el audio en estéreo* y un original estéreo, va en estéreo (modo música, hasta 64 kbps): pesa el doble y el tramo máximo que cabe en 1 MB baja de unos 10 a unos 5 minutos.
    - Los cuadros se codifican a WebP con el canvas del navegador y se arma el WebP animado. Los cuadros repetidos se fusionan.
    - Si el sticker pasa de 1 MB, se baja la calidad.
 4. **Envío:** usa los módulos internos de WhatsApp Web para subir el audio (`encryptAndUpload`) y enviar el sticker (`MediaPrep.sendToChat` con `stickerAudio`). Opcionalmente abre el diálogo nativo de **Reenviar**.

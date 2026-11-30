@@ -589,6 +589,7 @@
       const calcBar = h("div", { class: "bar", style: "display:none" }, calcBarIn);
       const gridHost = h("div");
       const selLbl = h("div", { class: "row", style: "font-weight:600" });
+      const fpsNote = tr(h("div", { class: "note", style: "display:none" }), "textContent", "fmt.fpsWarn");
       const legend = h("div", { class: "legend" },
         h("span", null, h("i", { style: "background:var(--ok-bg);border:1px solid var(--ok)" }), tr(h("span"), "textContent", "fmt.legendOk")),
         h("span", null, h("i", { style: "background:var(--warn-bg);border:1px solid var(--warn)" }), tr(h("span"), "textContent", "fmt.legendLow")),
@@ -603,8 +604,17 @@
         tr(h("span", { class: "muted" }), "textContent", "fmt.syncHint")));
       if (still) advRows.push(h("label", { class: "chk" }, stillChk, h("span", null, tr(h("span"), "textContent", "fmt.stillLabel"),
         tr(h("div", { class: "muted" }), "textContent", "fmt.stillHint"))));
+      const audioEst = h("div", { class: "muted", style: "margin-top:4px" });
+      const updateAudioEst = () => {
+        const p = getParams();
+        if (!p || !WAAS.audioPlan) { audioEst.textContent = ""; return; }
+        const m = WAAS.audioPlan(p.audio.dur, 1), st = WAAS.audioPlan(p.audio.dur, 2);
+        audioEst.textContent = st.fits ? T("fmt.audioEstimate", { mono: fmtB(m.bytes), stereo: fmtB(st.bytes) }) : T("fmt.audioEstimateNoFit", { mono: fmtB(m.bytes) });
+        audioEst.className = !st.fits && stereoChk.checked ? "note" : "muted";
+      };
+      onLang(updateAudioEst);
       advRows.push(h("label", { class: "chk" }, stereoChk, h("span", null, tr(h("span"), "textContent", "fmt.stereoLabel"),
-        tr(h("div", { class: "muted" }), "textContent", "fmt.stereoHint"))));
+        tr(h("div", { class: "muted" }), "textContent", "fmt.stereoHint"), audioEst)));
       const advanced = advRows.length ? h("details", null, tr(h("summary"), "textContent", "fmt.advanced"), ...advRows) : null;
 
       // Clave del análisis: solo lo que cambia los cuadros del sticker. El audio se sube aparte (no
@@ -624,7 +634,7 @@
         return JSON.stringify([key(), fileId(p.audio.file), +p.audio.start.toFixed(3), +p.audio.dur.toFixed(3), p.fit, f.sel, api.options()]);
       };
       const fresh = () => !!f.an && f.anKey === key();
-      const reset = () => { if (f.an) WAAS.release(f.an); f.an = null; f.sel = null; gridHost.textContent = ""; selLbl.textContent = ""; calcState = "hint"; calcInfo.textContent = T("fmt.calcHint"); };
+      const reset = () => { if (f.an) WAAS.release(f.an); f.an = null; f.sel = null; gridHost.textContent = ""; selLbl.textContent = ""; fpsNote.style.display = "none"; calcState = "hint"; calcInfo.textContent = T("fmt.calcHint"); };
       calcInfo.textContent = T("fmt.calcHint");
 
       const renderGrid = () => {
@@ -651,6 +661,7 @@
         gridHost.append(h("table", { class: "grid" }, thead, rows));
         const c = f.sel && an.cells.find((x) => x.side === f.sel.side && x.fps === f.sel.fps);
         selLbl.textContent = c ? T("fmt.chosen", { side: c.side, fps: c.fps, size: fmtB(c.est), low: c.estado === "baja" ? T("fmt.chosenLow") : "" }) : T("fmt.noneFits");
+        fpsNote.style.display = c && c.fps > 25 ? "" : "none";
       };
       onLang(() => {
         if (calcState === "hint") calcInfo.textContent = T("fmt.calcHint");
@@ -687,7 +698,7 @@
       });
 
       const body = [...extras, h("div", { class: "row" }, tr(h("span"), "textContent", "fmt.frame"), h("span", { class: "seg" }, segAjustar, segRecortar))];
-      if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, legend);
+      if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, fpsNote, legend);
       if (advanced) body.push(advanced);
 
       const api = {
@@ -696,6 +707,7 @@
         setProgress: (frac) => { calcBar.style.display = frac > 0 ? "" : "none"; calcBarIn.style.width = Math.round(frac * 100) + "%"; },
         refresh() {
           const has = !!getParams();
+          updateAudioEst();
           const stale = !!f.an && !fresh();
           staleLbl.style.display = stale ? "" : "none";
           gridHost.style.opacity = stale ? ".35" : "";
