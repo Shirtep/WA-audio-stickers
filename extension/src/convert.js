@@ -11,20 +11,31 @@
   const MAX_AUDIO_BYTES = 1_000_000;   // límite de WhatsApp Web para el audio del sticker
   const SAMPLE_RATE = 48000;
   const CAPTURE_MEM_BYTES = 320e6;     // memoria máxima para los cuadros capturados (10 s a 30 fps caben a 512 px)
-  const SIDES = [512, 448, 384, 320, 256, 224, 192, 160, 128, 96, 64];
-  const FPS_LIST = [30, 25, 20, 15, 12, 10, 8, 6, 5];
+  const SIDES = [512, 448, 384, 320, 256, 224, 192, 160, 144, 128, 112, 96, 80, 64];
+  const FPS_LIST = [60, 30, 25, 20, 15, 12, 10, 8, 6, 5, 4, 3, 2];
   const MAX_REC_FPS = 25; // tope de la combinación recomendada
   const Q_MIN = 0.15;
   // Calidad WebP por lado: con menos píxeles conviene comprimir menos.
-  const Q_BY_SIDE = { 512: 0.75, 448: 0.7, 384: 0.65, 320: 0.6, 256: 0.55, 224: 0.55, 192: 0.5, 160: 0.5, 128: 0.45, 96: 0.45, 64: 0.4 };
+  const Q_BY_SIDE = { 512: 0.75, 448: 0.7, 384: 0.65, 320: 0.6, 256: 0.55, 224: 0.55, 192: 0.5, 160: 0.5, 144: 0.45, 128: 0.45, 112: 0.45, 96: 0.45, 80: 0.4, 64: 0.4 };
 
   // Preferencia para la opción automática: la fluidez pesa más que la resolución (en pantalla un
   // sticker es pequeño), pero sin bajar de ~160 px salvo que no quede otra.
   // Más de 20 fps casi no suma (solo desempata); bajar de 192 px penaliza.
-  const FPS_SCORE = { 30: 101, 25: 100.5, 20: 100, 15: 80, 12: 55, 10: 40, 8: 25, 6: 12, 5: 5 };
+  const FPS_SCORE = { 60: 102, 30: 101, 25: 100.5, 20: 100, 15: 80, 12: 55, 10: 40, 8: 25, 6: 12, 5: 5, 4: 3, 3: 2, 2: 1 };
   function score(side, fps) {
     return (FPS_SCORE[fps] || 0) + (40 * side) / 512 - (side < 192 ? (192 - side) / 3 : 0);
   }
+
+  // Los perfiles de ahorro comparan contra la última región mostrada.
+  // El perfil de 60 conserva cada instante incluso si se repite la imagen.
+  const PROFILES = {
+    quality:  { min: 0.25, threshold: 0, blur: 0 },
+    balanced: { min: Q_MIN, threshold: 0, blur: 0 },
+    long:     { min: 0.08, threshold: 9, blur: 0.65 },
+    extreme:  { min: 0.03, threshold: 18, blur: 0.95 },
+    hd:       { min: 0, threshold: 4, blur: 0 },
+    fluid:    { min: 0.03, threshold: 4, blur: 0.65 },
+  };
 
   // fps de captura según la duración: lo que puede llegar a caber en 1 MB.
   function captureFpsFor(dur) {
@@ -121,7 +132,7 @@
 
   function makeSnapper(side, mode, crop) {
     const canvas = new OffscreenCanvas(side, side);
-    const ctx = canvas.getContext("2d");
+    const ctx = canvas.getContext("2d", { willReadFrequently: true });
     const fpCanvas = new OffscreenCanvas(32, 32);
     const fpCtx = fpCanvas.getContext("2d", { willReadFrequently: true });
     return (v) => {
@@ -208,8 +219,39 @@
     return { slots, presented: n };
   }
 
-  // Por defecto se salta cuadro por cuadro: es más lento pero exacto (cada instante recibe su cuadro).
-  // La reproducción queda como respaldo si un salto se atasca.
+  // Decodifica desde el fotograma clave anterior una sola vez, sin depender
+  // de la frecuencia de la pantalla ni del reloj de reproducción.
+  async function captureDecoded(file, t0, dur, fps, side, mode, onProgress, signal, crop) {
+    const n = Math.max(1, Math.round(dur * fps));
+    const times = Array.from({ length: n }, (_, k) => t0 + (k + 0.5) / fps);
+    const snap = makeSnapper(side, mode, crop);
+    const slots = [];
+    let lastTime, presented = 0;
+    try {
+      checkAbort(signal);
+      await WAAS.readVideo(file, times, async (frame, time) => {
+        checkAbort(signal);
+        if (time === lastTime && slots.length) slots.push(slots[slots.length - 1]);
+        else {
+          const slot = snap(frame);
+          await slot.bmpPromise;
+          slots.push(slot);
+          lastTime = time;
+          presented++;
+        }
+        if (onProgress && (slots.length % 10 === 0 || slots.length === n)) {
+          onProgress(T("conv.readingFrames", { cur: slots.length, total: n }), slots.length / n);
+        }
+      }, signal);
+      if (slots.length !== n) throw new Error("Incomplete video");
+      return { slots, presented };
+    } catch (e) {
+      for (const slot of new Set(slots)) (await slot.bmpPromise).close();
+      checkAbort(signal);
+      throw e;
+    }
+  }
+
   async function captureFrames(file, start, dur, fps, side, mode, onProgress, signal, method = "saltos", crop = null) {
     const t0 = performance.now();
     let v = await loadVideo(file);
@@ -217,17 +259,23 @@
       if (!v.videoWidth || !v.videoHeight) throw new Error(T("conv.noVideoImage"));
       const offset = v._waasOffset || 0;
       const methods = method === "reproduccion" ? ["reproduccion", "saltos"] : ["saltos", "reproduccion"];
+      if (WAAS.readVideo && typeof VideoDecoder !== "undefined" && method === "saltos") {
+        methods.unshift("webcodecs");
+      }
       let res, metodo;
       for (let i = 0; i < methods.length; i++) {
         metodo = methods[i];
         try {
-          res = metodo === "saltos"
+          res = metodo === "webcodecs"
+            ? await captureDecoded(file, offset + start, dur, fps, side, mode, onProgress, signal, crop)
+            : metodo === "saltos"
             ? await captureBySeeking(v, offset + start, dur, fps, side, mode, onProgress, signal, crop)
             : await captureByPlayback(v, offset + start, dur, fps, side, mode, onProgress, signal, crop);
           break;
         } catch (e) {
           if ((e && e.name === "AbortError") || i === methods.length - 1) throw e;
           log("info", "video:captura-respaldo", { fallo: metodo, motivo: String(e && e.message || e) });
+          if (metodo === "webcodecs") continue;
           URL.revokeObjectURL(v._waasUrl);
           v = await loadVideo(file);
         }
@@ -408,18 +456,60 @@
 
   function u24(arr, off, v) { arr[off] = v & 255; arr[off + 1] = (v >> 8) & 255; arr[off + 2] = (v >> 16) & 255; }
 
+  // Limitar las tareas en vuelo: cada una tiene su propio lienzo y conserva
+  // su posición en el resultado aunque convertToBlob termine fuera de orden.
+  async function encodeBatch(items, side, signal, encode) {
+    const results = new Array(items.length);
+    const lanes = Math.min(items.length, 6, Math.max(2, (navigator.hardwareConcurrency || 4) - 1));
+    let next = 0;
+    async function run() {
+      const canvas = new OffscreenCanvas(side, side);
+      const ctx = canvas.getContext("2d", { willReadFrequently: true });
+      while (next < items.length) {
+        checkAbort(signal);
+        const i = next++;
+        results[i] = await encode(items[i], i, canvas, ctx);
+      }
+    }
+    await Promise.all(Array.from({ length: lanes }, run));
+    return results;
+  }
+
   // Codifica un cuadro como WebP estático y devuelve los sub-chunks de imagen (ALPH + VP8 / VP8L).
-  async function encodeStaticFrame(bitmap, quality, canvas, ctx) {
-    ctx.clearRect(0, 0, canvas.width, canvas.height);
-    ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    const blob = await canvas.convertToBlob({ type: "image/webp", quality });
+  async function encodeStaticFrame(bitmap, quality, canvas, ctx, levels, smooth, rect = null) {
+    let output = canvas;
+    if (rect && !smooth && !levels && bitmap.width === canvas.width) {
+      // Si no hay filtros ni cambio de escala, basta con dibujar el parche.
+      output = new OffscreenCanvas(rect.w, rect.h);
+      output.getContext("2d", { willReadFrequently: true }).drawImage(bitmap, -rect.x, -rect.y);
+    } else {
+      ctx.clearRect(0, 0, canvas.width, canvas.height);
+      if (smooth) ctx.filter = "blur(" + (smooth === true ? 0.65 : smooth) + "px)";
+      ctx.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+      if (smooth) ctx.filter = "none";
+      // Mismo tratamiento después de escalar tanto en la muestra como en el WebP final.
+      if (levels) {
+        const pixels = ctx.getImageData(0, 0, canvas.width, canvas.height);
+        const step = 255 / (levels - 1);
+        const data = pixels.data;
+        for (let i = 0; i < data.length; i += 4) {
+          for (let j = i; j < i + 3; j++) data[j] = Math.round(data[j] / step) * step;
+        }
+        ctx.putImageData(pixels, 0, 0);
+      }
+      if (rect) {
+        output = new OffscreenCanvas(rect.w, rect.h);
+        output.getContext("2d", { willReadFrequently: true }).drawImage(canvas, -rect.x, -rect.y);
+      }
+    }
+    const blob = await output.convertToBlob({ type: "image/webp", quality });
     if (blob.type !== "image/webp") throw new Error(T("conv.noWebpSupport", { type: blob.type }));
     const bytes = new Uint8Array(await blob.arrayBuffer());
     const parts = readChunks(bytes).filter((c) => c.fourcc === "ALPH" || c.fourcc === "VP8 " || c.fourcc === "VP8L");
     if (!parts.some((c) => c.fourcc === "VP8 " || c.fourcc === "VP8L")) throw new Error(T("conv.webpNoData"));
     const payload = concat(parts.map((c) => chunk(c.fourcc, c.data)));
     const hasAlpha = parts.some((c) => c.fourcc === "ALPH" || c.fourcc === "VP8L");
-    return { payload, hasAlpha };
+    return { payload, hasAlpha, rect };
   }
 
   function buildAnimatedWebp(frames, exif, side = SIDE) {
@@ -433,8 +523,9 @@
     const parts = [chunk("VP8X", vp8x), chunk("ANIM", anim)];
     for (const f of frames) {
       const hdr = new Uint8Array(16);
-      u24(hdr, 0, 0); u24(hdr, 3, 0);
-      u24(hdr, 6, side - 1); u24(hdr, 9, side - 1);
+      const { x, y, w, h } = f.rect || { x: 0, y: 0, w: side, h: side };
+      u24(hdr, 0, x / 2); u24(hdr, 3, y / 2);
+      u24(hdr, 6, w - 1); u24(hdr, 9, h - 1);
       u24(hdr, 12, Math.max(1, Math.min(0xffffff, f.durationMs)));
       hdr[15] = 0x02; // sin mezcla (cada cuadro reemplaza al anterior), sin descarte
       parts.push(chunk("ANMF", concat([hdr, f.payload])));
@@ -499,47 +590,223 @@
     return out;
   }
 
+  // La huella RGBA de 32 × 32 evita leer el lienzo completo para cada
+  // combinación. Se conserva la referencia fuera del parche para acumular
+  // cambios lentos, y se refresca la imagen completa cada segundo.
+  function motionPlan(frames, dur, fps, captureFps, profile) {
+    const steps = plan(frames.length, dur, fps, captureFps);
+    const threshold = PROFILES[profile].threshold;
+    const fixed = profile === "fluid" && fps === 60;
+    const out = [];
+    let ref, elapsed = 0;
+    // En 60 FPS la huella pequeña no basta para decidir si el cuadro se repite.
+    let compare;
+    function identical(a, b) {
+      if (a === b) return true;
+      const side = a.bmp.width;
+      compare ||= new OffscreenCanvas(side, side).getContext("2d", { willReadFrequently: true });
+      const read = (frame) => {
+        compare.clearRect(0, 0, side, side);
+        compare.drawImage(frame.bmp, 0, 0);
+        return compare.getImageData(0, 0, side, side).data;
+      };
+      return sameBytes(read(a), read(b));
+    }
+    for (const step of steps) {
+      const fp = frames[step.idx].fp;
+      if (!ref || (threshold && elapsed >= 1000)) {
+        ref = fp.slice();
+        elapsed = step.durationMs;
+        out.push(step);
+        continue;
+      }
+      elapsed += step.durationMs;
+      const prev = out[out.length - 1];
+      if (!threshold) {
+        if (sameBytes(fp, ref)) prev.durationMs += step.durationMs;
+        else { out.push(step); ref = fp.slice(); }
+        continue;
+      }
+      let left = 32, top = 32, right = -1, bottom = -1;
+      for (let i = 0; i < fp.length; i += 4) {
+        if (Math.abs(fp[i] - ref[i]) <= threshold && Math.abs(fp[i+1] - ref[i+1]) <= threshold &&
+            Math.abs(fp[i+2] - ref[i+2]) <= threshold && fp[i+3] === ref[i+3]) continue;
+        const x = (i >> 2) & 31, y = i >> 7;
+        left = Math.min(left, x); right = Math.max(right, x);
+        top = Math.min(top, y); bottom = Math.max(bottom, y);
+      }
+      if (right < 0 && !fixed) { prev.durationMs += step.durationMs; continue; }
+      // Un cuadro idéntico reutiliza el mismo parche para no introducir parpadeos.
+      if (fixed && sameBytes(fp, frames[prev.idx].fp) && identical(frames[step.idx], frames[prev.idx])) {
+        step.repeat = true;
+        out.push(step);
+        continue;
+      }
+      if (right >= 0) {
+        const x = Math.max(0, left - 1), y = Math.max(0, top - 1);
+        const endX = Math.min(32, right + 2), endY = Math.min(32, bottom + 2);
+        if ((endX - x) * (endY - y) < 910) {
+          step.box = { x, y, endX, endY };
+          for (let row = y; row < endY; row++) {
+            const start = row * 128 + x * 4;
+            ref.set(fp.subarray(start, row * 128 + endX * 4), start);
+          }
+        } else ref.set(fp);
+      } else ref.set(fp);
+      out.push(step);
+    }
+    return out;
+  }
+
+  // Para vídeo a 512 px: detectar desplazamientos pequeños sin incluir en
+  // cada parche los márgenes transparentes de un vídeo panorámico.
+  async function highResPlan(frames, dur, fps, captureFps, signal, trimPadding) {
+    const steps = plan(frames.length, dur, fps, captureFps);
+    const size = 128;
+    const ctx = new OffscreenCanvas(size, size).getContext("2d", { willReadFrequently: true });
+    // En vídeo el encuadre es fijo. En GIF el alfa puede cambiar entre cuadros.
+    let left = 0, top = 0, endX = size, endY = size;
+    if (trimPadding) {
+      const first = frames[0].bmp;
+      const side = first.width;
+      const source = new OffscreenCanvas(side, side).getContext("2d");
+      source.drawImage(first, 0, 0);
+      const rgba = source.getImageData(0, 0, side, side).data;
+      const mid = Math.floor(side / 2);
+      let x = 0, y = 0;
+      while (x < mid && !rgba[(mid * side + x) * 4 + 3]) x++;
+      while (y < mid && !rgba[(y * side + mid) * 4 + 3]) y++;
+      if (x < mid && y < mid) {
+        left = Math.floor(x * size / side);
+        top = Math.floor(y * size / side);
+        endX -= left; endY -= top;
+      }
+    }
+    let ref, previous;
+    for (let k = 0; k < steps.length; k++) {
+      if (k && k % 60 === 0) await sleep(0);
+      checkAbort(signal);
+      const step = steps[k];
+      ctx.clearRect(0, 0, size, size);
+      ctx.drawImage(frames[step.idx].bmp, 0, 0, size, size);
+      const pixels = ctx.getImageData(0, 0, size, size).data;
+      if (k % fps === 0) {
+        ref = pixels.slice();
+        previous = pixels;
+        continue;
+      }
+      let peak = 0;
+      for (let i = 0; i < pixels.length; i++) peak = Math.max(peak, Math.abs(pixels[i] - previous[i]));
+      previous = pixels;
+      if (!peak) {
+        step.repeat = true;
+        continue;
+      }
+      // En un plano casi quieto se conserva la zona con el cambio más visible.
+      const threshold = Math.min(20, Math.floor(peak * 0.72));
+      let x = size, y = size, right = 0, bottom = 0;
+      for (let i = 0; i < pixels.length; i += 4) {
+        if (Math.abs(pixels[i] - ref[i]) <= threshold && Math.abs(pixels[i+1] - ref[i+1]) <= threshold &&
+            Math.abs(pixels[i+2] - ref[i+2]) <= threshold && pixels[i+3] === ref[i+3]) continue;
+        const col = (i >> 2) & 127, row = i >> 9;
+        x = Math.min(x, col); y = Math.min(y, row);
+        right = Math.max(right, col + 1); bottom = Math.max(bottom, row + 1);
+      }
+      if (!right) { step.repeat = true; continue; }
+      x = Math.max(left, x - 1); y = Math.max(top, y - 1);
+      right = Math.min(endX, right + 1); bottom = Math.min(endY, bottom + 1);
+      // Si cambia el área visible (p. ej. vídeo con alfa), volver al cuadro completo.
+      if (x >= right || y >= bottom) { ref.set(pixels); continue; }
+      step.box = { x: x / 4, y: y / 4, endX: right / 4, endY: bottom / 4 };
+      for (let row = y; row < bottom; row++) {
+        const start = (row * size + x) * 4;
+        ref.set(pixels.subarray(start, (row * size + right) * 4), start);
+      }
+    }
+    return steps;
+  }
+
+
+  // Una repetición cuesta los mismos bytes que su parche anterior. La muestra
+  // puede compartir ese parche, pero cada intervalo conserva su propia duración.
+  function samplingTimeline(steps) {
+    const sample = steps.slice();
+    for (let i = 1; i < steps.length; i++) {
+      if (steps[i].repeat) sample[i] = sample[i - 1];
+    }
+    return sample;
+  }
+
+  function pixelRect(box, side) {
+    if (!box) return null;
+    // ANMF almacena las coordenadas del origen en unidades de dos píxeles.
+    const x = 2 * Math.floor(box.x * side / 64), y = 2 * Math.floor(box.y * side / 64);
+    return { x, y, w: Math.ceil(box.endX * side / 32) - x, h: Math.ceil(box.endY * side / 32) - y };
+  }
+
   // Codifica el sticker para un lado y fps dados. Empieza con la calidad del lado y la baja
   // solo si hace falta para no pasar de 1 MB.
   async function encodeWebp(an, side, fps, exifMeta, { onProgress, signal, syncMs = 0, still = false }) {
     const { frames, dur, captureFps } = an;
-    const canvas = new OffscreenCanvas(side, side);
-    const ctx = canvas.getContext("2d");
-    const p = plan(frames.length, dur, fps, captureFps);
+    const profile = an.profile || "balanced";
+    const hd = fps === 60 && an.hdPlan;
+    const p = hd || motionPlan(frames, dur, fps, captureFps, profile);
     const qStart = Q_BY_SIDE[side] || 0.5;
+    const min = PROFILES[profile].min;
     const qList = [];
-    for (let q = qStart; q >= Q_MIN - 1e-9; q -= 0.1) qList.push(+q.toFixed(2));
-    if (qList[qList.length - 1] > Q_MIN) qList.push(Q_MIN);
+    // Evita procesar cientos de cuadros a calidades que la muestra descarta.
+    for (let q = qStart; q > min + 1e-6; q -= 0.05) {
+      const rounded = +q.toFixed(2);
+      const estimate = (sampleAvg(an, side, rounded) + 24) * p.length;
+      if (estimate < MAX_STICKER_BYTES * 1.04) qList.push(rounded);
+    }
+    // Reservar algo de calidad para cuadros de referencia y parches pequeños.
+    // Si no cabe, reintentar sin esa reserva manteniendo el número de cuadros.
+    if (hd && (sampleAvg(an, side, 0.01) + 24) * p.length < MAX_STICKER_BYTES * 1.04) qList.push(0.01);
+    qList.push(min);
+    const boostIndex = hd ? qList.length - 1 : -1;
+    if (hd) qList.push(min);
     const attempts = [];
     let best = null;
     for (let i = 0; i < qList.length; i++) {
       const q = qList[i];
       // Con la muestra del análisis se salta directo a una calidad que probablemente quepa.
-      if (best && an.sampleBytes && i < qList.length - 1) {
+      if (best && an.sampleBytes && i < qList.length - 1 && i !== boostIndex) {
         const ratio = sampleAvg(an, side, q) / sampleAvg(an, side, best.q);
         if (ratio > 0 && best.bytes.length * ratio > MAX_STICKER_BYTES * 0.98) { attempts.push({ q, saltado: true, previsto: Math.round(best.bytes.length * ratio) }); continue; }
       }
       const cache = new Map();
+      let done = 0;
+      const encoded = await encodeBatch(p, side, signal, async (step, k, canvas, ctx) => {
+        if (step.repeat) { done++; return null; }
+        const f = frames[step.idx];
+        const rect = pixelRect(step.box, side);
+        const quality = i !== boostIndex ? q : k % fps === 0 ? 0.30 :
+          rect && rect.w * rect.h < 40000 ? 0.08 : q;
+        let pending = !rect && cache.get(f);
+        if (!pending) {
+          pending = encodeStaticFrame(f.bmp, quality, canvas, ctx, an.levels, an.smooth, rect);
+          if (!rect) cache.set(f, pending);
+        }
+        const enc = await pending;
+        if (++done % 10 === 0 && onProgress) onProgress(T("conv.encoding", {
+          side, fps, q: Math.round(q * 100), cur: done, total: p.length,
+        }), done / p.length);
+        return enc;
+      });
       const out = [];
-      let prevF = null;
       for (let k = 0; k < p.length; k++) {
-        checkAbort(signal);
-        const f = frames[p[k].idx];
+        const { durationMs } = p[k];
         const prev = out[out.length - 1];
-        // Cuadro repetido (mismo criterio que la estimación): se alarga el anterior y no se codifica.
-        if (prev && prevF && (f === prevF || sameBytes(f.fp, prevF.fp))) { prev.durationMs += p[k].durationMs; continue; }
-        let enc = cache.get(f);
-        if (!enc) { enc = await encodeStaticFrame(f.bmp, q, canvas, ctx); cache.set(f, enc); }
-        prevF = f;
-        if (prev && sameBytes(prev.payload, enc.payload)) prev.durationMs += p[k].durationMs;
-        else out.push({ payload: enc.payload, hasAlpha: enc.hasAlpha, durationMs: p[k].durationMs });
-        if (onProgress && k % 10 === 0) onProgress(T("conv.encoding", { side, fps, q: Math.round(q * 100), cur: k + 1, total: p.length }), (k + 1) / p.length);
+        const enc = encoded[k] || prev;
+        if (fps !== 60 && prev && !enc.rect && !prev.rect && sameBytes(prev.payload, enc.payload)) prev.durationMs += durationMs;
+        else out.push({ ...enc, durationMs });
       }
       // Compensación de desfase: el primer cuadro se muestra syncMs más, para que la imagen espere al audio.
       if (syncMs > 0 && !still) out[0] = { ...out[0], durationMs: out[0].durationMs + syncMs };
       const bytes = still ? buildStillWebp(out[0], exifWhatsApp(exifMeta), side) : buildAnimatedWebp(out, exifWhatsApp(exifMeta), side);
       attempts.push({ q, bytes: bytes.length, cuadros: out.length });
-      best = { bytes, side, fps, q, frames: out.length };
+      best = { bytes, side, fps, q, variableQuality: i === boostIndex, frames: out.length };
       if (bytes.length <= MAX_STICKER_BYTES) break;
     }
     log("info", "webp:intentos", { side, fps, intentos: attempts });
@@ -737,13 +1004,14 @@
     new DataView(tags.buffer).setUint32(8, vendor.length, true);
     tags.set(vendor, 12);
     const pages = [oggPage(0x02, 0, serial, 0, [head]), oggPage(0x00, 0, serial, 1, [tags])];
+    // El retardo de Opus solo se suma al final. Las páginas intermedias cuentan muestras codificadas.
     const finalGranule = preSkip + totalSamples;
     const PER_PAGE = 50; // ~1 s por página con cuadros de 20 ms
     let seq = 2;
     for (let i = 0; i < packets.length; i += PER_PAGE) {
       const group = packets.slice(i, i + PER_PAGE);
       const last = i + PER_PAGE >= packets.length;
-      const granule = last ? finalGranule : Math.min(finalGranule, preSkip + (i + group.length) * 960);
+      const granule = last ? finalGranule : Math.min(finalGranule, (i + group.length) * 960);
       pages.push(oggPage(last ? 0x04 : 0x00, granule, serial, seq++, group));
     }
     return concat(pages);
@@ -812,7 +1080,7 @@
   //   "independiente" cada uno conserva su duración (WhatsApp no exige que coincidan).
   // Si la animación es más larga que el audio, con "repetir"/"congelar" se corta al largo del audio.
   // Una imagen fija siempre dura lo que el audio.
-  async function analyze({ file, start = 0, duration, mode = "ajustar", visual, audio, fit = "repetir", onProgress, signal }) {
+  async function analyze({ priority = "auto", profile = "balanced", levels = 0, smooth = false, file, start = 0, duration, mode = "ajustar", visual, audio, fit = "repetir", onProgress, signal }) {
     if (!visual) visual = { kind: "video", file, start, dur: duration };
     if (!audio) audio = { file: visual.file, start: visual.start, dur: visual.dur };
     const prog = onProgress || (() => {});
@@ -833,9 +1101,15 @@
       return an;
     }
 
-    const captureFps = captureFpsFor(dur);
+    const config = PROFILES[profile];
+    // Subir el suavizado solo cuando el presupuesto por cuadro se estrecha.
+    const adaptive = profile === "long" || profile === "extreme";
+    smooth = smooth || (adaptive && dur < 15 ? config.blur * 0.75 : config.blur);
+    const highRate = profile === "fluid" || profile === "hd";
+    const captureFps = highRate ? 60 : captureFpsFor(dur);
     const slots = Math.ceil(capDur * captureFps);
-    const captureSide = Math.max(64, Math.min(SIDE, Math.floor(Math.sqrt(CAPTURE_MEM_BYTES / (4 * slots)))));
+    const memory = profile === "hd" ? 1024 ** 3 : CAPTURE_MEM_BYTES;
+    const captureSide = Math.max(64, Math.min(SIDE, Math.floor(Math.sqrt(memory / (4 * slots)))));
     log("info", "analizar:parametros", {
       tipo: visual.kind, archivo: visual.file.name, bytes: visual.file.size, inicio: visual.start || 0, duracionImagen: vDur,
       audioAparte: audio.file !== visual.file, duracionAudio: audio.dur, ajuste: fit, duracionSticker: dur, modo: mode, captureFps, captureSide,
@@ -849,32 +1123,33 @@
     const fpsList = FPS_LIST.filter((x) => x <= captureFps);
     // Cuadros distintos para cada fps (los repetidos se fusionan y casi no pesan).
     const distinct = {};
+    const hdPlan = profile === "hd" ? await highResPlan(frames, dur, 60, captureFps, signal,
+      visual.kind === "video" && !smooth) : null;
+    let timeline;
     for (const f of fpsList) {
-      const p = plan(frames.length, dur, f, captureFps);
-      let d = 0;
-      for (let k = 0; k < p.length; k++) {
-        const a = frames[p[k].idx], b = k ? frames[p[k - 1].idx] : null;
-        if (!b || (a !== b && !sameBytes(a.fp, b.fp))) d++;
-      }
-      distinct[f] = d;
+      checkAbort(signal);
+      const steps = f === 60 && hdPlan ? hdPlan : motionPlan(frames, dur, f, captureFps, profile);
+      distinct[f] = steps.length;
+      if (f === captureFps) timeline = samplingTimeline(steps);
     }
-    // Muestra: hasta 24 cuadros distintos repartidos por el tramo, con un desplazamiento
-    // irregular para no coincidir con contenidos que se repiten en ciclos (p. ej. cada segundo).
-    const uniq = [];
-    for (let i = 0; i < frames.length; i++) if (!i || (frames[i] !== frames[i - 1] && !sameBytes(frames[i].fp, frames[i - 1].fp))) uniq.push(frames[i]);
-    const M = Math.min(24, uniq.length);
-    const sample = Array.from({ length: M }, (_, i) => uniq[Math.min(uniq.length - 1, Math.floor(((i + ((i * 0.618) % 1)) * uniq.length) / M))]);
+    const M = Math.min(24, timeline.length);
+    const sample = Array.from({ length: M }, (_, i) =>
+      timeline[Math.floor((i + (i * 0.618) % 1) * timeline.length / M)]);
     const sampleBytes = {};
     let done = 0;
     for (const side of sides) {
-      const canvas = new OffscreenCanvas(side, side);
-      const ctx = canvas.getContext("2d");
       sampleBytes[side] = {};
-      for (const q of [Q_BY_SIDE[side], 0.35, Q_MIN]) {
-        if (sampleBytes[side][q] != null) continue;
-        let sum = 0;
-        for (const f of sample) { checkAbort(signal); sum += (await encodeStaticFrame(f.bmp, q, canvas, ctx)).payload.length; }
-        sampleBytes[side][q] = sum / sample.length;
+      const qualities = new Set([Q_BY_SIDE[side], 0.25, config.min]);
+      if (hdPlan && side === SIDE) qualities.add(0.01);
+      for (const q of qualities) {
+        const probes = hdPlan && side === SIDE && q === 0 && timeline.length > 120
+          ? Array.from({ length: 120 }, (_, i) => timeline[Math.floor((i + (i * 0.618) % 1) * timeline.length / 120)])
+          : sample;
+        const sizes = await encodeBatch(probes, side, signal, async (step, i, canvas, ctx) => {
+          const enc = await encodeStaticFrame(frames[step.idx].bmp, q, canvas, ctx, levels, smooth, pixelRect(step.box, side));
+          return enc.payload.length;
+        });
+        sampleBytes[side][q] = sizes.reduce((sum, size) => sum + size, 0) / sizes.length;
       }
       prog(T("conv.calculating"), 0.8 + (0.2 * ++done) / sides.length);
     }
@@ -884,15 +1159,17 @@
       if (!sampleBytes[side] || distinct[fps] == null) { cells.push({ side, fps, estado: "fuera" }); continue; }
       const n = distinct[fps];
       const est = (sampleBytes[side][Q_BY_SIDE[side]] + overhead) * n + 400;
-      const estMin = (sampleBytes[side][Q_MIN] + overhead) * n + 400;
-      const estado = est <= SAFE_BYTES ? "ok" : estMin <= SAFE_BYTES ? "baja" : "no";
-      cells.push({ side, fps, est: Math.round(est), estMin: Math.round(estMin), estado, score: score(side, fps) });
+      const estMin = (sampleBytes[side][config.min] + overhead) * n + 400;
+      let target = est;
+      for (let q = Q_BY_SIDE[side] - 0.05; target > MAX_STICKER_BYTES && q > config.min; q -= 0.05) {
+        target = (sampleAvg({ sampleBytes }, side, q) + overhead) * n + 400;
+      }
+      if (target > MAX_STICKER_BYTES) target = estMin;
+      const estado = est <= SAFE_BYTES ? "ok" : estMin <= MAX_STICKER_BYTES * 0.98 ? "baja" : "no";
+      cells.push({ side, fps, est: Math.round(target), normal: Math.round(est), estMin: Math.round(estMin), estado, score: score(side, fps) });
     }
-    // La recomendada (★) no pasa de 25 fps: a 30 fps algunos celulares cortan el sticker o lo desfasan
-    // del audio. 30 fps sigue disponible en la tabla, y solo se recomienda si nada más cabe.
-    const pick = (st, maxFps = Infinity) => cells.filter((c) => c.estado === st && c.fps <= maxFps).sort((x, y) => y.score - x.score)[0];
-    const auto = pick("ok", MAX_REC_FPS) || pick("baja", MAX_REC_FPS) || pick("ok") || pick("baja") || null;
-    const an = { ...base, frames, captureFps, captureSide, sampleBytes, distinct, cells, auto, ms: Math.round(performance.now() - t0) };
+    const auto = recommend({ cells, profile }, priority);
+    const an = { ...base, profile, hdPlan, levels, smooth, frames, captureFps, captureSide, sampleBytes, distinct, cells, auto, ms: Math.round(performance.now() - t0) };
     log("info", "analizar:resultado", {
       ms: an.ms, captureFps, captureSide, distintos: distinct, muestra: M,
       auto: auto && { side: auto.side, fps: auto.fps, est: auto.est, estado: auto.estado },
@@ -902,10 +1179,29 @@
     return an;
   }
 
+  function recommend({ cells, profile }, priority = "auto") {
+    const highRate = profile === "fluid" || profile === "hd";
+    // Solo los perfiles de alta frecuencia priorizan 60 fps.
+    const pick = (st, maxFps = Infinity) => cells.filter((c) => c.estado === st && c.fps <= maxFps).sort((x, y) => y.score - x.score)[0];
+    const fluid = highRate && (cells.find((c) => c.fps === 60 && c.estMin <= (profile === "hd" ? 980000 : SAFE_BYTES))
+      || cells.find((c) => c.fps === 60 && c.estado === "baja"));
+    const candidates = cells.filter((c) => (c.estado === "ok" || c.estado === "baja") &&
+      c.fps <= (highRate ? 60 : MAX_REC_FPS));
+    const priorities = {
+      pixels: (c) => c.side * 100 + c.fps,
+      fps: (c) => c.fps * 1000 + c.side,
+      detail: (c) => (c.estado === "ok" ? 1000 : 0) + c.side + Math.min(c.fps, 20) * 5,
+    };
+    const rank = priorities[priority];
+    const preferred = rank && candidates.sort((a, b) => rank(b) - rank(a))[0];
+    return preferred || fluid || pick("ok", MAX_REC_FPS) || pick("baja", MAX_REC_FPS) || pick("ok") || pick("baja") || null;
+  }
+
   function release(an) {
     if (!an || !an.frames) return;
     for (const f of new Set(an.frames)) { try { f.bmp.close(); } catch (e) { /* ya cerrado */ } }
     an.frames = null;
+    an.hdPlan = null;
   }
 
   // Tasa de bits y peso máximo del audio para una duración: baja en clips largos para no pasar de
@@ -953,9 +1249,9 @@
     const exifMeta = await stickerMeta({ packName, publisher, soundSha });
     const w = await encodeWebp(an, side, fps, exifMeta, { onProgress: prog, signal, syncMs, still });
     const info = {
-      tipo: an.visual.kind, ajuste: an.fit,
+      tipo: an.visual.kind, ajuste: an.fit, perfil: an.profile || "balanced",
       duracion: dur, duracionAudio: A.dur, segundosAudio: Math.max(1, Math.round(A.dur)),
-      fps: an.visual.kind === "image" ? null : w.fps, calidad: w.q, lado: w.side, cuadros: w.frames, isAnimated: !still,
+      fps: an.visual.kind === "image" ? null : w.fps, calidad: w.q, calidadVariable: w.variableQuality, lado: w.side, cuadros: w.frames, isAnimated: !still,
       compensacionMs: syncMs, webpBytes: w.bytes.length, estimado: cell && cell.est,
       oggBytes: ogg.length, audioKbps: Math.round(bitrate / 1000), canalesAudio: nch, soundSha256: soundSha, paquete: exifMeta["sticker-pack-name"] || "", autor: exifMeta["sticker-pack-publisher"] || "",
       msTotal: Math.round(performance.now() - t0),
@@ -966,8 +1262,8 @@
   }
 
   // Atajo (pruebas): analizar + elegir (automático o fijo) + crear.
-  async function convert({ file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, stereo = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
-    const an = await analyze({ file, start, duration, mode, visual, audio, fit, onProgress, signal });
+  async function convert({ priority, profile, levels, smooth, file, start = 0, duration, mode = "ajustar", visual, audio, fit, still = false, stereo = false, syncMs = 0, side = "auto", fps = "auto", onProgress, signal }) {
+    const an = await analyze({ priority, profile, levels, smooth, file, start, duration, mode, visual, audio, fit, onProgress, signal });
     try {
       let c = an.auto;
       if (side !== "auto" || fps !== "auto") {
@@ -1006,10 +1302,11 @@
   WAAS.isAnimationFile = isAnimationFile;
   WAAS.capabilities = capabilities;
   WAAS.analyze = analyze;
+  WAAS.recommend = recommend;
   WAAS.retagWebp = retagWebp;
   WAAS.create = create;
   WAAS.audioPlan = audioPlan;
   WAAS.release = release;
   WAAS.limits = { SIDE, MAX_STICKER_BYTES, MAX_AUDIO_BYTES, SIDES, FPS_LIST };
-  WAAS._internals = { buildOggOpus, buildAnimatedWebp, buildStillWebp, fitTimeline, exifWhatsApp, readChunks, plan, sha256b64, score };
+  WAAS._internals = { buildOggOpus, buildAnimatedWebp, buildStillWebp, fitTimeline, exifWhatsApp, readChunks, plan, motionPlan, highResPlan, samplingTimeline, pixelRect, sha256b64, score };
 })();

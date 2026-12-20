@@ -4,7 +4,7 @@
 
 <p align="center">🌐 <b>Español</b> · <a href="README.en.md">English</a> · <a href="README.pt.md">Português</a></p>
 
-<p align="center">Convierte un video, una imagen o un GIF en un <b>sticker con sonido</b> y envíalo desde <b>WhatsApp Web</b>.<br>Todo se procesa en tu navegador: nada se sube a otro servidor que no sea WhatsApp.</p>
+<p align="center">Convierte un video, una imagen o un GIF en un <b>sticker con sonido</b> y envíalo desde <b>WhatsApp Web</b>.<br>Los archivos locales se convierten en tu navegador.</p>
 
 <p align="center"><a href="https://github.com/Shirtep/WA-audio-stickers/releases/latest/download/stickers-con-sonido.zip"><img src="docs/img/boton-descargar.png" width="352" alt="Descargar gratis (ZIP para Chrome, Edge o Brave)"></a></p>
 
@@ -64,6 +64,12 @@ Las capturas son de Brave. En Chrome y Edge se ve igual, con otros colores.
 
 **Idioma:** el panel está en español, inglés y portugués. Se abre en el idioma de tu navegador (en inglés si no es ninguno de los tres), y puedes cambiarlo con **ES | EN | PT** arriba del panel; tu elección se recuerda.
 
+## Compresión e importación por enlace
+
+En **Formato**, elige un perfil antes de calcular. **Larga duración** y **Extremo** ahorran espacio con suavizado, cuadros de duración variable y actualizaciones parciales. **Fluidez** y **512 px · 60 FPS** priorizan el movimiento. El segundo es experimental y puede usar hasta 1 GiB para la captura. Cambiar **Priorizar** reutiliza la tabla. El peso final depende del video.
+
+El botón **YouTube o MP4** requiere el [asistente local opcional para Windows](native/README.md). La extensión solicita el permiso de mensajería nativa. El asistente contacta con el proveedor del enlace y entrega el video a la página de WhatsApp Web. Para archivos locales puedes seguir usando la extensión sin instalar el asistente.
+
 ## Límites
 
 | | Límite | Motivo |
@@ -71,7 +77,7 @@ Las capturas son de Brave. En Chrome y Edge se ve igual, con otros colores.
 | Peso del sticker | **1 MB** | El servidor de WhatsApp rechaza archivos más grandes (error 413). |
 | Peso del audio | 1 MB (≈ 10 min) | Límite de WhatsApp Web para el audio del sticker. |
 | Resolución | 64 a 512 px | WhatsApp usa 512 px. Más grande no se ve mejor y pesa más. |
-| Fluidez | hasta 30 fps | WhatsApp solo exige que cada cuadro dure al menos 8 ms. |
+| Fluidez | 2 a 60 fps | Por encima de 25 fps puede haber cortes o desfases en algunos celulares. |
 
 Cuanto más largo es el tramo, menos resolución o fps caben en 1 MB: la tabla del paso 3 muestra qué cabe antes de crear nada.
 

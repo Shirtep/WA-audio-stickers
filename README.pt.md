@@ -4,7 +4,7 @@
 
 <p align="center">🌐 <a href="README.md">Español</a> · <a href="README.en.md">English</a> · <b>Português</b></p>
 
-<p align="center">Transforme um vídeo, uma imagem ou um GIF em uma <b>figurinha com som</b> e envie pelo <b>WhatsApp Web</b>.<br>Tudo é processado no seu navegador: nada é enviado para outro servidor além do WhatsApp.</p>
+<p align="center">Transforme um vídeo, uma imagem ou um GIF em uma <b>figurinha com som</b> e envie pelo <b>WhatsApp Web</b>.<br>Os arquivos locais são convertidos no seu navegador.</p>
 
 <p align="center"><a href="https://github.com/Shirtep/WA-audio-stickers/releases/latest/download/stickers-con-sonido.zip"><img src="docs/img/boton-descargar-pt.png" width="356" alt="Baixar grátis (ZIP para Chrome, Edge ou Brave)"></a></p>
 
@@ -64,6 +64,12 @@ As capturas de tela são do Brave. No Chrome e no Edge a aparência é a mesma, 
 
 **Idioma:** o painel está em espanhol, inglês e português. Ele abre no idioma do seu navegador (em inglês, se não for nenhum dos três), e você pode trocar com **ES | EN | PT** no alto do painel; a sua escolha fica salva.
 
+## Compressão e links de vídeo
+
+Escolha o perfil antes de calcular as opções. **Longa duração** e **Extremo** usam suavização, duração variável dos quadros e atualizações parciais. **Fluidez** e **512 px · 60 FPS** priorizam a taxa de quadros. O segundo é experimental e pode usar até 1 GiB para captura. Mudar a prioridade reutiliza a tabela. O tamanho final depende do vídeo.
+
+**YouTube ou MP4** requer o [assistente opcional para Windows](native/README.md). A extensão pede permissão de comunicação nativa. O assistente acessa o provedor do vídeo e entrega o arquivo à página do WhatsApp Web. Arquivos locais funcionam sem o assistente.
+
 ## Limites
 
 | | Limite | Motivo |
@@ -71,7 +77,7 @@ As capturas de tela são do Brave. No Chrome e no Edge a aparência é a mesma, 
 | Tamanho da figurinha | **1 MB** | O servidor do WhatsApp recusa arquivos maiores (erro 413). |
 | Tamanho do áudio | 1 MB (≈ 10 min) | Limite do WhatsApp Web para o áudio da figurinha. |
 | Resolução | 64 a 512 px | O WhatsApp usa 512 px. Maior não fica melhor e pesa mais. |
-| Fluidez | até 30 fps | O WhatsApp só exige que cada quadro dure pelo menos 8 ms. |
+| Fluidez | 2 a 60 fps | Acima de 25 fps alguns celulares podem apresentar cortes ou perda de sincronia. |
 
 Quanto mais longo o trecho, menos resolução ou fps cabem em 1 MB: a tabela do passo 3 mostra o que cabe antes de criar qualquer coisa.
 

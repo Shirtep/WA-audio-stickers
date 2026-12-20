@@ -45,3 +45,15 @@ chrome.runtime.onMessage.addListener((msg, sender) => {
     chrome.tabs.sendMessage(sender.tab.id, { waas: "togglePanel" }).catch(() => {});
   }
 });
+
+chrome.runtime.onConnect.addListener((port) => {
+  if (port.name !== "video" || port.sender.origin !== "https://web.whatsapp.com") return;
+  const host = chrome.runtime.connectNative("local.waas.video");
+  port.onDisconnect.addListener(() => host.disconnect());
+  host.onDisconnect.addListener(() => {
+    void chrome.runtime.lastError;
+    port.disconnect();
+  });
+  port.onMessage.addListener(({ url }) => host.postMessage({ url }));
+  host.onMessage.addListener((msg) => port.postMessage(msg));
+});
