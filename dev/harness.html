@@ -4,6 +4,7 @@
 <p>Página de prueba de la conversión (no forma parte de la extensión cargada en Chrome).</p>
 <script src="../extension/src/logger.js"></script>
 <script src="../extension/src/i18n.js"></script>
+<script src="../extension/vendor/decoder.js"></script>
 <script src="../extension/src/convert.js"></script>
 <script>
   async function toB64(blob) {
@@ -44,7 +45,7 @@
     }
     const t0 = performance.now();
     try {
-      const res = await WAAS.convert({ visual, audio, fit: opts.fit || "repetir", still: !!opts.still, stereo: !!opts.stereo, syncMs: opts.syncMs || 0, mode: opts.mode || "ajustar", fps: opts.fps || "auto", side: opts.side || "auto" });
+      const res = await WAAS.convert({ profile: opts.profile, priority: opts.priority, visual, audio, fit: opts.fit || "repetir", still: !!opts.still, stereo: !!opts.stereo, syncMs: opts.syncMs || 0, mode: opts.mode || "ajustar", fps: opts.fps || "auto", side: opts.side || "auto" });
       const cap = WAAS.entries.filter(e => e.event === "video:cuadros").slice(-1).map(e => e.data.metodo + "/" + e.data.fpsCaptura + "fps/" + e.data.ladoCaptura + "px/" + e.data.ms + "ms")[0];
       return { ok: true, meta, cap, info: res.info, ms: Math.round(performance.now() - t0), webp: await toB64(res.webp), ogg: await toB64(res.ogg) };
     } catch (e) {
@@ -52,12 +53,12 @@
     }
   };
 
-  window.testEstimate = async function (url, opts) {
+  window.testEstimate = async function (url, opts = {}) {
     const blob = await (await fetch(url)).blob();
     const file = new File([blob], decodeURIComponent(url.split("/").pop()), { type: blob.type || "video/mp4" });
     const meta = await WAAS.probeVideo(file);
     const duration = Math.min(opts.maxDur || 10, meta.duration);
-    const an = await WAAS.analyze({ file, start: 0, duration, mode: "ajustar" });
+    const an = await WAAS.analyze({ profile: opts.profile, priority: opts.priority, file, start: 0, duration, mode: "ajustar" });
     const ok = an.cells.filter(c => c.estado === "ok"), baja = an.cells.filter(c => c.estado === "baja");
     const picks = [an.auto];
     const best512 = ok.filter(c => c.side >= 384).sort((a, b) => b.est - a.est)[0]; if (best512) picks.push(best512);

@@ -70,7 +70,7 @@
   table.grid { border-collapse: separate; border-spacing: 3px; margin: 6px 0; font-size: 11.5px; }
   table.grid th { color: var(--muted); font-weight: 600; padding: 2px 4px; text-align: center; }
   table.grid th.side { text-align: right; }
-  table.grid td button { width: 52px; padding: 5px 0; border-radius: 6px; border: 1px solid transparent; font-size: 11.5px; background: transparent; color: var(--no); }
+  table.grid td button { width: 39px; padding: 5px 0; border-radius: 6px; border: 1px solid transparent; font-size: 11.5px; background: transparent; color: var(--no); }
   table.grid td button.ok { background: var(--ok-bg); color: var(--fg); }
   table.grid td button.baja { background: var(--warn-bg); color: var(--fg); }
   table.grid td button.no, table.grid td button.fuera { cursor: default; opacity: .6; }
@@ -526,16 +526,44 @@
       const info = h("span", { class: "muted" });
       let renderInfo = () => T(hintKey);
       onLang(() => { info.textContent = renderInfo(); });
-      btn.addEventListener("click", () => input.click());
+      btn.addEventListener("click", () => { if (!G.busy) input.click(); });
+      let pick;
+      const el = h("div", { class: "row" }, btn, info, input);
+      if (labelKey === "pick.video" || labelKey === "pick.mix") {
+        const link = tr(h("button", { class: "sec", "data-waas-video": labelKey }), "textContent", "link.button");
+        tr(link, "title", "link.prompt");
+        const status = h("span", { class: "muted", role: "status" });
+        el.insertBefore(link, info);
+        el.append(status);
+        let resolve;
+        window.addEventListener("message", async (ev) => {
+          const d = ev.data;
+          if (ev.source !== window || d?.__waas !== "video" || d.target !== labelKey) return;
+          if (!d.start) return resolve?.(d);
+          if (G.busy) return;
+          status.textContent = T("link.loading");
+          const result = await run("descarga", (signal) => new Promise((done) => {
+            resolve = done;
+            signal.addEventListener("abort", () => window.postMessage({ __waas: "cancelVideo" }, location.origin));
+          }));
+          resolve = null;
+          status.textContent = result.error === "cancel" ? T("fmt.cancelled") :
+            result.error ? T("link." + result.error) : "";
+          if (result.file instanceof File) pick(result.file);
+        });
+      }
       return {
-        el: h("div", { class: "row" }, btn, info, input), btn, info,
+        el, btn, info,
         setInfo: (key, vars) => { renderInfo = () => T(key, vars); info.textContent = renderInfo(); },
         setRaw: (fn) => { renderInfo = fn; info.textContent = renderInfo(); },
-        onPick: (fn) => input.addEventListener("change", () => {
-          const f = input.files && input.files[0];
-          input.value = "";
-          if (f) fn(f);
-        }),
+        onPick: (fn) => {
+          pick = fn;
+          input.addEventListener("change", () => {
+            const f = input.files && input.files[0];
+            input.value = "";
+            if (f) { el.querySelector('[role="status"]')?.replaceChildren(); fn(f); }
+          });
+        },
       };
     }
 
@@ -578,6 +606,19 @@
     // getParams() devuelve { visual, audio, fit } o null si faltan datos.
     function makeFormat({ getParams, grid = true, sync = true, still = false, extras = [] }) {
       const f = { mode: "ajustar", an: null, anKey: null, sel: null };
+      const profiles = ["balanced", "quality", "long", "extreme", "fluid", "hd"];
+      const profile = h("select", { onchange: () => api.onUpdate() },
+        profiles.map((value) => tr(h("option", { value }), "textContent", "profile." + value)));
+      const priority = h("select", null,
+        ["auto", "pixels", "fps", "detail"].map((value) =>
+          tr(h("option", { value }), "textContent", "priority." + value)));
+      const profileHint = h("div", { class: "muted", role: "status" });
+      const updateHint = () => { profileHint.textContent = T("profile." + profile.value + "Hint"); };
+      onLang(updateHint);
+      const colors = h("select", { onchange: () => api.onUpdate() },
+        tr(h("option", { value: "0" }), "textContent", "colors.original"),
+        tr(h("option", { value: "smooth" }), "textContent", "colors.smooth"),
+        ...[16, 8, 4].map((n) => tr(h("option", { value: String(n) }), "textContent", "colors.count", { n: n ** 3 })));
       const segAjustar = tr(h("button", { class: "on" }), "textContent", "fmt.fit");
       const segRecortar = tr(h("button"), "textContent", "fmt.crop");
       const calcBtn = tr(h("button", { class: "act" }), "textContent", "fmt.calc");
@@ -587,7 +628,7 @@
       // Barra propia del cálculo (la de "Crear y enviar" es solo para crear).
       const calcBarIn = h("div");
       const calcBar = h("div", { class: "bar", style: "display:none" }, calcBarIn);
-      const gridHost = h("div");
+      const gridHost = h("div", { style: "overflow-x:auto" });
       const selLbl = h("div", { class: "row", style: "font-weight:600" });
       const fpsNote = tr(h("div", { class: "note", style: "display:none" }), "textContent", "fmt.fpsWarn");
       const legend = h("div", { class: "legend" },
@@ -625,7 +666,7 @@
         if (!p) return null;
         const v = p.visual;
         const followsAudio = v.kind === "image" || p.fit !== "independiente";
-        return JSON.stringify([v.kind, fileId(v.file), v.start, v.dur, v.crop || null, followsAudio ? p.fit : "", followsAudio ? +p.audio.dur.toFixed(3) : "", f.mode]);
+        return JSON.stringify([v.kind, fileId(v.file), v.start, v.dur, v.crop || null, followsAudio ? p.fit : "", followsAudio ? +p.audio.dur.toFixed(3) : "", f.mode, colors.value, profile.value]);
       };
       // Clave del resultado: todo lo que cambia el sticker o su audio (el paquete y el autor se aplican al enviar).
       const fullKey = () => {
@@ -642,8 +683,9 @@
         const an = f.an;
         if (!an) return;
         const L = WAAS.limits;
-        const thead = h("tr", null, h("th", { class: "side" }, "px \\ fps"), L.FPS_LIST.map((x) => h("th", null, String(x))));
-        const rows = L.SIDES.map((side) => h("tr", null, h("th", { class: "side" }, String(side)), L.FPS_LIST.map((fps) => {
+        const rates = L.FPS_LIST.filter((fps) => fps <= an.captureFps);
+        const thead = h("tr", null, h("th", { class: "side" }, "px \\ fps"), rates.map((x) => h("th", null, String(x))));
+        const rows = L.SIDES.filter((side) => side <= an.captureSide).map((side) => h("tr", null, h("th", { class: "side" }, String(side)), rates.map((fps) => {
           const c = an.cells.find((x) => x.side === side && x.fps === fps);
           const isAuto = an.auto && an.auto.side === side && an.auto.fps === fps;
           const isSel = f.sel && f.sel.side === side && f.sel.fps === fps;
@@ -651,7 +693,7 @@
           const label = !c || c.estado === "fuera" ? "·" : c.estado === "no" ? "✕" : (isAuto ? "★" : "") + Math.round(c.est / 1000);
           const title = !c || c.estado === "fuera" ? T("fmt.cellNa")
             : c.estado === "no" ? T("fmt.cellNo", { size: fmtB(c.estMin) })
-            : c.estado === "baja" ? T("fmt.cellLow", { size: fmtB(c.est) })
+            : c.estado === "baja" ? T("fmt.cellLow", { size: fmtB(c.normal) })
             : `≈ ${fmtB(c.est)}`;
           return h("td", null, h("button", {
             class: (c ? c.estado : "fuera") + (isSel ? " sel" : ""), textContent: label, title, disabled: !can,
@@ -672,6 +714,15 @@
 
       segAjustar.addEventListener("click", () => { f.mode = "ajustar"; api.onUpdate(); });
       segRecortar.addEventListener("click", () => { f.mode = "recortar"; api.onUpdate(); });
+      // La prioridad solo cambia la recomendación. Conserva los cuadros y las mediciones.
+      priority.addEventListener("change", () => {
+        if (f.an) {
+          f.an.auto = WAAS.recommend(f.an, priority.value);
+          f.sel = f.an.auto ? { side: f.an.auto.side, fps: f.an.auto.fps } : null;
+          renderGrid();
+        }
+        api.onUpdate();
+      });
       calcBtn.addEventListener("click", async () => {
         const p = getParams();
         if (!p) return;
@@ -681,7 +732,7 @@
         try {
           calcState = "progress";
           const an = await run("analizar", (signal) => WAAS.analyze({
-            ...p, mode: f.mode, signal,
+            ...p, mode: f.mode, profile: profile.value, priority: priority.value, levels: Number(colors.value) || 0, smooth: colors.value === "smooth", signal,
             onProgress: (txt, frac) => { calcInfo.textContent = txt; api.setProgress(frac); },
           }));
           f.an = an; f.anKey = k;
@@ -698,7 +749,11 @@
       });
 
       const body = [...extras, h("div", { class: "row" }, tr(h("span"), "textContent", "fmt.frame"), h("span", { class: "seg" }, segAjustar, segRecortar)), stereoRow];
-      if (grid) body.push(h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, fpsNote, legend);
+      if (grid) body.push(h("div", { class: "row" },
+        h("label", { class: "row" }, tr(h("span"), "textContent", "profile.label"), profile),
+        h("label", { class: "row" }, tr(h("span"), "textContent", "priority.label"), priority)), profileHint,
+        h("label", { class: "row" }, tr(h("span"), "textContent", "colors.label"), colors),
+        h("div", { class: "row" }, calcBtn, calcInfo), calcBar, staleLbl, gridHost, selLbl, fpsNote, legend);
       if (advanced) body.push(advanced);
 
       const api = {
@@ -713,7 +768,8 @@
           gridHost.style.opacity = stale ? ".35" : "";
           gridHost.style.pointerEvents = stale ? "none" : "";
           calcBtn.disabled = G.busy || !has;
-          segAjustar.disabled = segRecortar.disabled = G.busy;
+          updateHint();
+          priority.disabled = profile.disabled = colors.disabled = segAjustar.disabled = segRecortar.disabled = G.busy;
           segAjustar.classList.toggle("on", f.mode === "ajustar");
           segRecortar.classList.toggle("on", f.mode === "recortar");
         },
@@ -767,8 +823,8 @@
         const i = c.result.info;
         const durTxt = Math.abs(i.duracion - i.duracionAudio) > 0.05 ? T("create.infoImgAudio", { img: fmtT(i.duracion), aud: fmtT(i.duracionAudio) }) : fmtT(i.duracion);
         resInfo.textContent = T("create.infoLine", {
-          dur: durTxt, side: i.lado, fps: i.fps ? " · " + i.fps + " fps" : "",
-          still: i.isAnimated ? "" : T("create.infoStill"), q: Math.round(i.calidad * 100),
+          dur: durTxt, side: i.lado, fps: i.fps ? " · " + i.fps + " fps · " + T("profile.frames", { n: i.cuadros }) : "",
+          still: i.isAnimated ? "" : T("create.infoStill"), q: i.calidadVariable ? "0–30" : Math.round(i.calidad * 100),
           webp: fmtB(i.webpBytes), est: i.estimado ? T("create.infoEst", { est: fmtB(i.estimado) }) : "",
           ogg: fmtB(i.oggBytes), kbps: i.audioKbps, ch: i.canalesAudio === 2 ? T("create.infoStereo") : "",
         });
@@ -904,9 +960,10 @@
       const form = {
         id, titleKey, el, create, stop,
         refresh() {
+          el.querySelectorAll("[data-waas-video]").forEach((b) => { b.disabled = G.busy; });
           sources.forEach((s, i) => secs[i].classList.toggle("off", G.busy || (s.enabled ? !s.enabled() : false)));
           secFmt.classList.toggle("off", !sources.every((s) => s.ready()));
-          secCreate.classList.toggle("off", !fmt.ready && !create.hasResult);
+          secCreate.classList.toggle("off", !G.busy && !fmt.ready && !create.hasResult);
           fmt.refresh();
           create.refresh();
         },

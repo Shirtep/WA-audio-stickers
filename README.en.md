@@ -4,7 +4,7 @@
 
 <p align="center">🌐 <a href="README.md">Español</a> · <b>English</b> · <a href="README.pt.md">Português</a></p>
 
-<p align="center">Turn a video, an image or a GIF into a <b>sticker with sound</b> and send it from <b>WhatsApp Web</b>.<br>Everything is processed in your browser: nothing is uploaded to any server other than WhatsApp's.</p>
+<p align="center">Turn a video, an image or a GIF into a <b>sticker with sound</b> and send it from <b>WhatsApp Web</b>.<br>Local files are converted in your browser.</p>
 
 <p align="center"><a href="https://github.com/Shirtep/WA-audio-stickers/releases/latest/download/stickers-con-sonido.zip"><img src="docs/img/boton-descargar-en.png" width="369" alt="Download for free (ZIP for Chrome, Edge or Brave)"></a></p>
 
@@ -64,6 +64,12 @@ The screenshots are from Brave. Chrome and Edge look the same, with different co
 
 **Language:** the panel is available in Spanish, English and Portuguese. It opens in your browser's language (in English if it is none of the three), and you can change it with **ES | EN | PT** at the top of the panel; your choice is remembered.
 
+## Compression and video links
+
+Choose a compression profile before calculating options. **Long duration** and **Extreme** use smoothing, variable frame durations and partial updates. **Smooth motion** and **512 px · 60 FPS** prioritize frame rate. The latter is experimental and may use up to 1 GiB for capture. Changing the priority reuses the table. Final size depends on the video.
+
+**YouTube or MP4** requires the [optional Windows helper](native/README.md). The extension requests native messaging permission. The helper contacts the video provider and passes the video to the WhatsApp Web page. Local files work without the helper.
+
 ## Limits
 
 | | Limit | Reason |
@@ -71,7 +77,7 @@ The screenshots are from Brave. Chrome and Edge look the same, with different co
 | Sticker size | **1 MB** | WhatsApp's server rejects larger files (error 413). |
 | Audio size | 1 MB (≈ 10 min) | WhatsApp Web's limit for the sticker's audio. |
 | Resolution | 64 to 512 px | WhatsApp uses 512 px. Larger doesn't look better and weighs more. |
-| Smoothness | up to 30 fps | WhatsApp only requires each frame to last at least 8 ms. |
+| Smoothness | 2 to 60 fps | Some phones may skip frames or lose audio sync above 25 fps. |
 
 The longer the clip, the less resolution or fps fit in 1 MB: the table in step 3 shows what fits before anything is created.
 

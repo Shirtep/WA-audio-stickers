@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "__MSG_extName__",
-  "version": "0.8.1",
+  "version": "0.8.1.4",
   "default_locale": "es",
   "description": "__MSG_extDesc__",
   "icons": {
@@ -10,7 +10,7 @@
     "48": "icons/icono-48.png",
     "128": "icons/icono-128.png"
   },
-  "permissions": ["storage"],
+  "permissions": ["storage", "nativeMessaging"],
   "host_permissions": ["https://web.whatsapp.com/*"],
   "background": { "service_worker": "background.js" },
   "action": {
@@ -29,7 +29,7 @@
     },
     {
       "matches": ["https://web.whatsapp.com/*"],
-      "js": ["src/logger.js", "src/i18n.js", "src/convert.js", "src/wa.js", "src/ui.js", "src/main.js"],
+      "js": ["src/logger.js", "src/i18n.js", "vendor/decoder.js", "src/convert.js", "src/wa.js", "src/ui.js", "src/main.js"],
       "run_at": "document_idle",
       "world": "MAIN"
     }

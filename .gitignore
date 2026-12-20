@@ -11,3 +11,6 @@
 !/extension/
 !/docs/
 !/dev/
+!/native/
+/native/__pycache__/
+/dev/decoder/node_modules/
